@@ -12,11 +12,12 @@ SEASONS = ["2025/2026", "2026/2027"]
 KEYS = {"sot": "ShotsOnTarget", "corners": "corners", "yellow": "yellow_cards",
         "red": "red_cards", "xg": "expected_goals"}
 PERIODS = [("All", "Цял мач"), ("FirstHalf", "1-во полувреме"), ("SecondHalf", "2-ро полувреме")]
-# (ключ, име, праг за цял мач, праг за полувреме) - общо за двата отбора
-MARKETS = [("g", "Голове", [1.5, 2.5], [0.5, 1.5]), ("corners", "Корнери", [8.5, 9.5], [3.5, 4.5]),
-           ("sot", "Точни удари", [7.5, 8.5], [3.5, 4.5]), ("yellow", "Жълти картони", [3.5, 4.5], [1.5, 2.5]),
-           ("red", "Червен картон", [0.5], [0.5])]
-
+# (ключ, име, ((за отбор: цял мач), (за отбор: полувреме)), ((общо: цял мач), (общо: полувреме)))
+MARKETS = [("g", "Голове", ([0.5, 1.5, 2.5], [0.5, 1.5]), ([1.5, 2.5, 3.5], [0.5, 1.5])),
+           ("corners", "Корнери", ([2.5, 3.5, 4.5, 5.5, 6.5], [0.5, 1.5, 2.5, 3.5]), ([8.5, 9.5, 10.5], [3.5, 4.5, 5.5])),
+           ("sot", "Точни удари", ([2.5, 3.5, 4.5, 5.5], [0.5, 1.5, 2.5]), ([7.5, 8.5, 9.5], [3.5, 4.5])),
+           ("yellow", "Жълти картони", ([0.5, 1.5, 2.5], [0.5, 1.5]), ([2.5, 3.5, 4.5], [0.5, 1.5, 2.5])),
+           ("red", "Червени картони", ([0.5], [0.5]), ([0.5], [0.5]))]
 
 def get(path):
     req = urllib.request.Request("https://api.pitchapi.dev/v1" + path,
@@ -106,41 +107,54 @@ def predict(lh, la):
             "btts": prob(lambda i, j: i > 0 and j > 0)}
 
 
-def cell(games, period, key, line):
-    values = [m["s"].get(period, {}).get(key) for m in games]
-    values = [v for v in values if v and None not in v]
-    if not values:
-        return "–"
-    hits = sum(sum(v) > line for v in values)
-    return f"{hits}/{len(values)} <small>{round(100 * hits / len(values))}%</small>"
-
-
-def average(games, team, period, key):
-    pairs = []
+def pairs(games, team, period, key):
+    """(за отбора, против него) за всеки мач с данни"""
+    out = []
     for m in games:
         v = m["s"].get(period, {}).get(key)
         if v and None not in v:
             side = 0 if m["h"] == team else 1
-            pairs.append((v[side], v[1 - side]))
-    if not pairs:
+            out.append((v[side], v[1 - side]))
+    return out
+
+
+def hits(values, line):
+    if not values:
         return "–"
-    return " : ".join(f"{sum(p[i] for p in pairs) / len(pairs):.1f}" for i in (0, 1))
+    n = sum(v > line for v in values)
+    return f"{n}/{len(values)} <small>{round(100 * n / len(values))}%</small>"
 
 
-def team_block(team, name, games, at_home):
-    venue = [m for m in games if (m["h"] == team) == at_home]
-    label = "у дома" if at_home else "навън"
-    out = f"<details><summary>{html.escape(name)}: статистика от {len(games)} мача</summary>"
-    for period, title in PERIODS:
-        out += f"<h4>{title}</h4><table><tr><th></th><th>всички</th><th>{label}</th></tr>"
-        for key, market, full, half in MARKETS:
-            for line in (full if period == "All" else half):
-                what = market if key == "red" else f"{market} над {str(line).replace('.', ',')}"
-                out += f"<tr><td>{what}</td><td>{cell(games, period, key, line)}</td><td>{cell(venue, period, key, line)}</td></tr>"
-            if key != "red":
-                out += (f"<tr class=avg><td>{market}, средно за : против</td><td>{average(games, team, period, key)}</td>"
-                        f"<td>{average(venue, team, period, key)}</td></tr>")
-        out += "</table>"
+def mean_of(values):
+    return f"{sum(values) / len(values):.2f}" if values else "–"
+
+
+def compare(teams, title):
+    """teams: [(id, име, мачове), (id, име, мачове)]"""
+    head = "".join(f"<th>{html.escape(name)}</th>" for _, name, _ in teams)
+    row = lambda label, values: f"<tr><td>{label}</td>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>"
+    out = f"<details><summary>{title}</summary>"
+    for period, period_name in PERIODS:
+        out += f"<details><summary>{period_name}</summary>"
+        for key, market, own_lines, total_lines in MARKETS:
+            data = [pairs(games, team, period, key) for team, _, games in teams]
+            own = [[p[0] for p in d] for d in data]
+            against = [[p[1] for p in d] for d in data]
+            total = [[p[0] + p[1] for p in d] for d in data]
+            half = 0 if period == "All" else 1
+            line_name = lambda x: "над " + str(x).replace(".", ",")
+            out += f"<h4>{market}</h4><table><tr><th></th>{head}</tr>"
+            out += row("Средно за отбора", [mean_of(v) for v in own])
+            out += row("Средно против", [mean_of(v) for v in against])
+            out += row("Средно общо", [mean_of(v) for v in total])
+            out += "<tr class=sub><td colspan=3>Само за отбора</td></tr>"
+            for x in own_lines[half]:
+                out += row(line_name(x), [hits(v, x) for v in own])
+            out += "<tr class=sub><td colspan=3>Общо в мача</td></tr>"
+            for x in total_lines[half]:
+                out += row(line_name(x), [hits(v, x) for v in total])
+            out += "</table>"
+        out += "</details>"
     return out + "</details>"
 
 
@@ -150,7 +164,7 @@ body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.45 
 main{max-width:640px;margin:auto}h2{margin:28px 0 8px}article{background:var(--card);border-radius:12px;padding:14px;margin:10px 0}
 h3{margin:0;font-size:18px}small,.avg,th{color:var(--mute)}.bar{display:flex;height:10px;margin:10px 0 4px;gap:2px}
 summary{cursor:pointer;padding:10px 0;color:var(--h)}table{width:100%;border-collapse:collapse;font-size:14px}
-td,th{padding:5px 2px;border-bottom:1px solid var(--d);text-align:right}td:first-child{text-align:left}"""
+td,th{padding:5px 2px;border-bottom:1px solid var(--d);text-align:right}td:first-child{text-align:left}.sub td{font-weight:700;padding-top:12px}details details{padding-left:4px}"""
 
 
 def main():
@@ -176,7 +190,7 @@ def main():
                         "h": m["home_team"]["id"], "a": m["away_team"]["id"]}
                 if m["status"] == "finished" and m["score_home"] is not None:
                     finished.append(item)
-                elif m["status"] == "not_started" and now < start < now + dt.timedelta(days=8):
+                elif m["status"] == "not_started" and now < start < now + dt.timedelta(days=15):
                     upcoming.append(item)
 
     teams = {t for f in upcoming for t in (f["h"], f["a"])}
@@ -216,7 +230,9 @@ def main():
                  f"<i style='flex:{p['2']};background:var(--a)'></i></div>"
                  f"<div>1: <b>{p['1']}%</b> &nbsp; X: <b>{p['X']}%</b> &nbsp; 2: <b>{p['2']}%</b></div>"
                  f"<div>Над 1,5: {p['o15']}% &nbsp; Над 2,5: {p['o25']}% &nbsp; Гол/гол: {p['btts']}%</div>"
-                 + team_block(f["h"], hn, gh, True) + team_block(f["a"], an, ga, False) + "</article>")
+                 + compare([(f["h"], hn, gh), (f["a"], an, ga)], f"Статистика: последни {max(len(gh), len(ga))} мача")
+                 + compare([(f["h"], hn, [x for x in gh if x["h"] == f["h"]]), (f["a"], an, [x for x in ga if x["a"] == f["a"]])],
+                           "Домакинът у дома, гостът навън") + "</article>")
 
     done = hit = 0
     for f in finished:
@@ -234,7 +250,7 @@ def main():
                   f"<style>{STYLE}</style><main><h1>Футболни прогнози</h1>"
                   f"<small>Обновено {now.astimezone(sofia):%d.%m.%Y, %H:%M}. {record} Прогнозите са вероятности, не сигурни резултати. "
                   "В Шампионската лига сравнението между различни първенства е по-неточно.</small>"
-                  f"{body or '<p>Няма мачове в следващите 8 дни.</p>'}</main></html>")
+                  f"{body or '<p>Няма мачове в следващите 15 дни.</p>'}</main></html>")
     json.dump(db, open("data.json", "w"), separators=(",", ":"))
 
 
