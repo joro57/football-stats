@@ -1,4 +1,4 @@
-import datetime as dt, html, json, math, os, time, urllib.error, urllib.request
+import datetime as dt, difflib, html, json, math, os, time, unicodedata, urllib.error, urllib.request
 from zoneinfo import ZoneInfo
 
 LEAGUES = [("Висша лига", ["premierleague"], ("EN", "GB")),
@@ -303,6 +303,155 @@ draw();
 </script></html>"""
 
 
+def odds_get(db, path):
+    """Bet365 коефициенти (5DollarFootballAPI, безплатен план: 60 заявки на час)."""
+    stamp = time.time()
+    calls = db["calls"] = [t for t in db.get("calls", []) if stamp - t < 3600]
+    if not os.environ.get("ODDS_KEY") or len(calls) >= 55:
+        return None
+    calls.append(stamp)
+    req = urllib.request.Request("https://api.5dollarfootballapi.com/v1" + path,
+                                 headers={"Authorization": "Bearer " + os.environ["ODDS_KEY"], "User-Agent": "football-stats"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)["data"]
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as e:
+        print("Коефициенти:", path, e)
+        return None
+
+
+def clean(name):
+    text = unicodedata.normalize("NFKD", name.lower()).encode("ascii", "ignore").decode()
+    return " ".join(w for w in text.replace("-", " ").replace(".", "").split() if w not in ("fc", "afc", "cf", "ac", "as", "sc"))
+
+
+def alike(a, b):
+    a, b = clean(a), clean(b)
+    return a in b or b in a or difflib.SequenceMatcher(None, a, b).ratio() > 0.6
+
+
+def update_odds(db, upcoming, now):
+    store, days = db.setdefault("odds", {}), {}
+    for f in sorted(upcoming, key=lambda f: f["time"]):
+        m = f["raw"]
+        start = dt.datetime.fromisoformat(f["time"].replace("Z", "+00:00"))
+        if f["league"] == CL or start - now > dt.timedelta(days=4):
+            continue
+        entry = store.setdefault(m["id"], {"fid": None, "at": 0, "odds": {}})
+        age = time.time() - entry["at"]
+        if age < (1800 if start - now < dt.timedelta(minutes=100) else 6 * 3600):
+            continue
+        if not entry["fid"]:
+            day = int(start.replace(hour=0, minute=0, second=0).timestamp())
+            if day not in days:
+                days[day] = odds_get(db, f"/fixtures?start_time={day}&end_time={day + 86400}&per_page=100") or []
+            for x in days[day]:
+                if (abs(x["kickoff_ts"] - start.timestamp()) <= 900 and alike(x["teams"]["home"]["name"], m["home_team"]["name"])
+                        and alike(x["teams"]["away"]["name"], m["away_team"]["name"])):
+                    entry["fid"] = x["id"]
+        if not entry["fid"]:
+            print("Няма коефициенти за:", m["home_team"]["name"], "-", m["away_team"]["name"])
+            continue
+        data = odds_get(db, f"/fixtures/{entry['fid']}/odds")
+        if data and data.get("bookmakers"):
+            entry["odds"], entry["at"] = data["bookmakers"][0]["odds"], time.time()
+
+
+def freq(gh, ga, period, key, line):
+    """Дял мачове с общо над границата, средно за двата отбора (леко свит към 50%)."""
+    parts = []
+    for games in (gh, ga):
+        values = [sum(v) for m in games if (v := m["s"].get(period, {}).get(key)) and None not in v]
+        if len(values) < 8:
+            return None
+        parts.append((sum(v > line for v in values) + 2) / (len(values) + 4))
+    return sum(parts) / 2
+
+
+def candidates(odds, p, lh, la, gh, ga):
+    """(група, описание, пазар, период, граница, страна, вероятност, коефициент)"""
+    def price(name):
+        x = odds.get(name) or {}
+        return (x.get("closing") or x.get("opening") or {}) if isinstance(x, dict) else {}
+    out = []
+    one = price("1x2")
+    for k, key, label in (("1", "home", "Победа домакин"), ("X", "draw", "Равен"), ("2", "away", "Победа гост")):
+        out.append(("изход", label, "res", "All", 0, k, p[k] / 100, one.get(key)))
+    both = price("btts")
+    out.append(("гол/гол", "Гол/гол: да", "btts", "All", 0, "y", p["btts"] / 100, both.get("yes")))
+    out.append(("гол/гол", "Гол/гол: не", "btts", "All", 0, "n", 1 - p["btts"] / 100, both.get("no")))
+    ladder = {x["line"]: (x.get("closing") or x.get("opening") or {}) for x in odds.get("goal_line_fixed") or [] if x}
+    total = lh + la
+    for line in (1.5, 2.5, 3.5):
+        over = 1 - sum(math.exp(-total) * total ** k / math.factorial(k) for k in range(int(line) + 1))
+        for side, prob, word in (("o", over, "Над"), ("u", 1 - over, "Под")):
+            out.append(("голове", f"{word} {line} гола", "g", "All", line, side, prob, ladder.get(line, {}).get("over" if side == "o" else "under")))
+    for market, key, period, group, what in (("corner_line", "corners", "All", "корнери", "корнера"),
+                                             ("corner_line_half", "corners", "FirstHalf", "корнери 1П", "корнера (1-во полувреме)"),
+                                             ("goal_line_half", "g", "FirstHalf", "голове 1П", "гола (1-во полувреме)")):
+        x = price(market)
+        line = x.get("line")
+        if line is None or line % 1 != 0.5:
+            continue
+        over = freq(gh, ga, period, key, line)
+        if over is not None:
+            out.append((group, f"Над {line} {what}", key, period, line, "o", over, x.get("over")))
+            out.append((group, f"Под {line} {what}", key, period, line, "u", 1 - over, x.get("under")))
+    return out
+
+
+def choose(found):
+    keys = ("group", "label", "type", "period", "line", "side", "p", "odds")
+    good = [c for c in found if c[7] and 1.25 <= c[7] <= 4 and c[6] >= 0.45 and 0.05 <= c[6] * c[7] - 1 <= 0.25]
+    if not any(c[7] for c in found):  # няма коефициенти: само най-вероятните
+        good = [c[:7] + (None,) for c in found if c[6] >= 0.7]
+    good.sort(key=lambda c: (c[6] * c[7] if c[7] else c[6]), reverse=True)
+    picks, used = [], set()
+    for c in good:
+        if c[0] not in used and len(picks) < 5:
+            used.add(c[0])
+            picks.append(dict(zip(keys, c)))
+    return picks
+
+
+def verdict(pick, stats):
+    value = stats.get(pick["period"], {}).get("g" if pick["type"] in ("res", "btts") else pick["type"])
+    if not value or None in value:
+        return ""
+    a, b = value
+    if pick["type"] == "res":
+        return "w" if ("1" if a > b else "2" if b > a else "X") == pick["side"] else "l"
+    if pick["type"] == "btts":
+        return "w" if (a > 0 and b > 0) == (pick["side"] == "y") else "l"
+    return "w" if (a + b > pick["line"]) == (pick["side"] == "o") else "l"
+
+
+def pick_row(x, mark=""):
+    price = f"коеф. {x['odds']}" if x["odds"] else "без коеф."
+    return f"<tr><td>{mark} {x['label']}</td><td>{round(100 * x['p'])}% <small>{price}</small></td></tr>"
+
+
+def history_page(db):
+    rows, won, done, units = "", 0, 0, 0
+    for mid, h in sorted(db.get("history", {}).items(), key=lambda x: x[1]["time"], reverse=True):
+        stats = db["matches"].get(mid, {}).get("s")
+        score = "%d : %d" % tuple(stats["All"]["g"]) if stats else "още няма резултат"
+        picks = ""
+        for x in h["picks"]:
+            r = verdict(x, stats) if stats else ""
+            if r:
+                done, won = done + 1, won + (r == "w")
+                if x["odds"]:
+                    units += x["odds"] - 1 if r == "w" else -1
+            picks += pick_row(x, {"w": "✅", "l": "❌"}.get(r, "⏳"))
+        rows += (f"<article><h3>{html.escape(h['h'])} – {html.escape(h['a'])}</h3><small>{h['time'][8:10]}.{h['time'][5:7]}, "
+                 f"{h['l']}</small><br><b>{score}</b><table>{picks}</table></article>")
+    total = f"Познати {won} от {done}. При по 1 € на залог с коефициент: {units:+.2f} €." if done else "Още няма приключени препоръки."
+    return ("<!doctype html><html lang=bg><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>История</title><style>{STYLE}</style><main><p><a href='./' style='color:var(--h)'>← Прогнози</a></p>"
+            f"<h1>История на препоръките</h1><p>{total}</p>{rows}</main></html>")
+
+
 def main():
     try:
         db = json.load(open("data.json"))
@@ -346,6 +495,7 @@ def main():
             db["matches"][mid]["p"] = players(mid, names)
 
     stored = list(db["matches"].values())
+    update_odds(db, upcoming, now)
     sofia = ZoneInfo("Europe/Sofia")
     sections, current, body = {}, None, ""
     order = [l[0] for l in LEAGUES]
@@ -378,18 +528,29 @@ def main():
             body = sections[current] = ""
         when = dt.datetime.fromisoformat(f["time"].replace("Z", "+00:00")).astimezone(sofia)
         hn, an = m["home_team"]["name"], m["away_team"]["name"]
+        odds = db["odds"].get(m["id"], {}).get("odds", {})
+        picks = choose(candidates(odds, p, home_avg * ah * da * fh, away_avg * aa * dh * fa, gh, ga))
+        if gh and ga and picks:
+            db.setdefault("history", {})[m["id"]] = {"l": f["league"], "h": hn, "a": an, "time": f["time"], "picks": picks}
+        if odds:
+            title = "Препоръчани залози (Bet365)"
+            empty = "<tr><td>Няма залог с достатъчна стойност.</td></tr>"
+        else:
+            title, empty = "Най-вероятни (няма коефициенти)", "<tr><td>Няма.</td></tr>"
+        advice = f"<p><b>{title}</b></p><table>{''.join(pick_row(x) for x in picks) or empty}</table>"
         sections[current] += (f"<article><h3>{html.escape(hn)} – {html.escape(an)}</h3><small>{when:%d.%m, %H:%M}</small><br><small>{note}</small>"
                  f"<div class=bar><i style='flex:{p['1']};background:var(--h)'></i><i style='flex:{p['X']};background:var(--d)'></i>"
                  f"<i style='flex:{p['2']};background:var(--a)'></i></div>"
                  f"<div>1: <b>{p['1']}%</b> &nbsp; X: <b>{p['X']}%</b> &nbsp; 2: <b>{p['2']}%</b></div>"
                  f"<div>Над 1,5: {p['o15']}% &nbsp; Над 2,5: {p['o25']}% &nbsp; Гол/гол: {p['btts']}%</div>"
+                 + advice
                  + strong([(f["h"], hn, gh), (f["a"], an, ga)])
                  + compare([(f["h"], hn, gh), (f["a"], an, ga)], f"Статистика: последни {max(len(gh), len(ga))} мача")
                  + compare([(f["h"], hn, [x for x in gh if x["h"] == f["h"]]), (f["a"], an, [x for x in ga if x["a"] == f["a"]])],
                            "Домакинът у дома, гостът навън") + "</article>")
 
     menu = "".join(f"<a href='#l{i}'>{name}</a>" for i, name in enumerate(order))
-    body = f"<nav>{menu}<a href='bets.html'>Моите залози</a></nav>" + "".join(
+    body = f"<nav>{menu}<a href='bets.html'>Моите залози</a><a href='history.html'>История</a></nav>" + "".join(
         f"<section id=l{i}><h2>{name}</h2>{sections.get(name) or '<p>Няма мачове в следващите 15 дни.</p>'}</section>"
         for i, name in enumerate(order))
     results = {f["raw"]["id"]: db["matches"][f["raw"]["id"]]["s"] for f in recent if f["raw"]["id"] in db["matches"]}
@@ -416,7 +577,9 @@ def main():
                   f"<style>{STYLE}</style><main><h1>Футболни прогнози</h1>"
                   f"<small>Обновено {now.astimezone(sofia):%d.%m.%Y, %H:%M}. {record} Прогнозите са вероятности, не сигурни резултати. "
                   "В Шампионската лига сравнението между различни първенства е по-неточно.</small>"
-                  f"{body}</main></html>")
+                  f"{body}<p><small>Коефициенти: <a href='https://5dollarfootballapi.com'>Football data by 5DollarFootballAPI</a></small></p></main></html>")
+    with open("site/history.html", "w", encoding="utf-8") as out:
+        out.write(history_page(db))
     json.dump(db, open("data.json", "w"), separators=(",", ":"))
 
 
