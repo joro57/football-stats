@@ -1,43 +1,29 @@
-name: test
-on: workflow_dispatch
+name: update
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * *"
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency: update
 jobs:
-  test:
+  update:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
     steps:
-      - env:
+      - uses: actions/checkout@v4
+      - run: python3 -u update.py
+        env:
           KEY: ${{ secrets.PITCHAPI_KEY }}
-        run: |
-          python3 - <<'EOF'
-          import json, os, urllib.request
-
-          def get(path):
-              req = urllib.request.Request(
-                  "https://api.pitchapi.dev/v1" + path,
-                  headers={"X-API-KEY": os.environ["KEY"],
-                           "User-Agent": "football-stats"})
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  return json.load(r)["data"]
-
-          def show(title, path, limit=2500):
-              print("===", title)
-              try:
-                  print(json.dumps(get(path), ensure_ascii=False)[:limit])
-              except Exception as e:
-                  print("ГРЕШКА:", e)
-
-          epl = [l for l in get("/leagues")["leagues"]
-                 if l["name"] == "Premier League"
-                 and str(l.get("country_code")).upper().startswith(("EN", "GB"))][0]
-          base = f"/leagues/{epl['id']}/matches?season=2026/2027"
-          ms = get(base)["matches"]
-          m = max(ms, key=lambda x: str(x.get("time_utc") or x.get("date")))
-          mid = f"/matches/{m['id']}"
-
-          print("=== МАЧ В СПИСЪКА")
-          print(json.dumps(m, ensure_ascii=False))
-          show("ДЕТАЙЛИ", mid)
-          show("СЪБИТИЯ", mid + "/events", 4000)
-          show("СЪСТАВИ", mid + "/lineups")
-          show("ИГРАЧИ", mid + "/players")
-          show("ПРЕДСТОЯЩИ", base + "&status=upcoming", 1500)
-          EOF
+      - run: |
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add data.json
+          git diff --cached --quiet || (git commit -m data && git push)
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
