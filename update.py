@@ -414,11 +414,41 @@ def choose(found):
     return picks
 
 
+def sure_picks(f, gh, ga, hn, an):
+    """Случило се в поне 13 от 15 мача (85%+), без значение от коефициента."""
+    found = {}
+    for period, period_name in PERIODS:
+        half = 0 if period == "All" else 1
+        for key, market, own_lines, total_lines in MARKETS:
+            if key in ("yellow", "red"):
+                continue
+            for scope, sides, lines in (("t", ((f["h"], gh), (f["a"], ga)), total_lines[half]),
+                                        ("h", ((f["h"], gh),), own_lines[half]), ("a", ((f["a"], ga),), own_lines[half])):
+                for line in lines:
+                    if (key, scope, period, line) == ("g", "t", "All", 0.5):
+                        continue
+                    counts = []
+                    for team, games in sides:
+                        data = pairs(games, team, period, key)
+                        values = [a + b if scope == "t" else a for a, b in data]
+                        counts.append((sum(v > line for v in values), len(values)))
+                    if all(n >= 10 and hit / n >= 0.85 for hit, n in counts):
+                        who = {"t": "Общо", "h": hn, "a": an}[scope]
+                        found[(key, scope, period)] = {  # по-високата граница замества по-ниската
+                            "label": f"{html.escape(who)}: {market.lower()} над {line}, {period_name.lower()}",
+                            "type": key, "period": period, "line": line, "side": "o", "scope": scope, "odds": None,
+                            "p": sum(h / n for h, n in counts) / len(counts),
+                            "count": " и ".join(f"{h}/{n}" for h, n in counts)}
+    return sorted(found.values(), key=lambda x: (-x["p"], -x["line"]))[:5]
+
+
 def verdict(pick, stats):
     value = stats.get(pick["period"], {}).get("g" if pick["type"] in ("res", "btts") else pick["type"])
     if not value or None in value:
         return ""
     a, b = value
+    if pick.get("scope") in ("h", "a"):
+        return "w" if (a if pick["scope"] == "h" else b) > pick["line"] else "l"
     if pick["type"] == "res":
         return "w" if ("1" if a > b else "2" if b > a else "X") == pick["side"] else "l"
     if pick["type"] == "btts":
@@ -427,26 +457,45 @@ def verdict(pick, stats):
 
 
 def pick_row(x, mark=""):
+    if "count" in x:
+        return f"<tr><td>{mark} {x['label']}</td><td>{x['count']}</td></tr>"
     price = f"коеф. {x['odds']}" if x["odds"] else "без коеф."
     return f"<tr><td>{mark} {x['label']}</td><td>{round(100 * x['p'])}% <small>{price}</small></td></tr>"
 
 
 def history_page(db):
-    rows, won, done, units = "", 0, 0, 0
-    for mid, h in sorted(db.get("history", {}).items(), key=lambda x: x[1]["time"], reverse=True):
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    past, future, tally = "", "", {"picks": [0, 0], "sure": [0, 0]}
+    units = 0
+    entries = db.get("history", {}).items()
+    ahead = sorted((e for e in entries if e[1]["time"][:16] > now), key=lambda e: e[1]["time"])
+    behind = sorted((e for e in entries if e[1]["time"][:16] <= now), key=lambda e: e[1]["time"], reverse=True)
+    for mid, h in ahead + behind:
         stats = db["matches"].get(mid, {}).get("s")
-        score = "%d : %d" % tuple(stats["All"]["g"]) if stats else "още няма резултат"
-        picks = ""
-        for x in h["picks"]:
-            r = verdict(x, stats) if stats else ""
-            if r:
-                done, won = done + 1, won + (r == "w")
-                if x["odds"]:
-                    units += x["odds"] - 1 if r == "w" else -1
-            picks += pick_row(x, {"w": "✅", "l": "❌"}.get(r, "⏳"))
-        rows += (f"<article><h3>{html.escape(h['h'])} – {html.escape(h['a'])}</h3><small>{h['time'][8:10]}.{h['time'][5:7]}, "
-                 f"{h['l']}</small><br><b>{score}</b><table>{picks}</table></article>")
-    total = f"Познати {won} от {done}. При по 1 € на залог с коефициент: {units:+.2f} €." if done else "Още няма приключени препоръки."
+        score = "%d : %d" % tuple(stats["All"]["g"]) if stats else ""
+        tables = ""
+        for kind, title in (("picks", "По коефициент"), ("sure", "По статистика")):
+            rows = ""
+            for x in h.get(kind, []):
+                r = verdict(x, stats) if stats else ""
+                if r:
+                    tally[kind][0] += r == "w"
+                    tally[kind][1] += 1
+                    if x["odds"]:
+                        units += x["odds"] - 1 if r == "w" else -1
+                rows += pick_row(x, {"w": "✅", "l": "❌"}.get(r, "⏳"))
+            if rows:
+                tables += f"<p><b>{title}</b></p><table>{rows}</table>"
+        card = (f"<article><h3>{html.escape(h['h'])} – {html.escape(h['a'])}</h3><small>{h['time'][8:10]}.{h['time'][5:7]}, "
+                f"{h['l']}</small><br><b>{score}</b>{tables}</article>")
+        if h["time"][:16] > now:
+            future += card
+        else:
+            past += card
+    total = (f"По коефициент: познати {tally['picks'][0]} от {tally['picks'][1]}, при 1 € на залог {units:+.2f} €.<br>"
+             f"По статистика: познати {tally['sure'][0]} от {tally['sure'][1]}.")
+    rows = (f"<details><summary>Предстоящи ({len(ahead)}), най-близките са първи</summary>{future}</details>"
+            f"<h2>Изиграни</h2>{past or '<p>Още няма.</p>'}")
     return ("<!doctype html><html lang=bg><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>История</title><style>{STYLE}</style><main><p><a href='./' style='color:var(--h)'>← Прогнози</a></p>"
             f"<h1>История на препоръките</h1><p>{total}</p>{rows}</main></html>")
@@ -530,14 +579,17 @@ def main():
         hn, an = m["home_team"]["name"], m["away_team"]["name"]
         odds = db["odds"].get(m["id"], {}).get("odds", {})
         picks = choose(candidates(odds, p, home_avg * ah * da * fh, away_avg * aa * dh * fa, gh, ga))
-        if gh and ga and picks:
-            db.setdefault("history", {})[m["id"]] = {"l": f["league"], "h": hn, "a": an, "time": f["time"], "picks": picks}
+        sure = sure_picks(f, gh, ga, hn, an)
+        if gh and ga and (picks or sure):
+            db.setdefault("history", {})[m["id"]] = {"l": f["league"], "h": hn, "a": an, "time": f["time"], "picks": picks, "sure": sure}
         if odds:
             title = "Препоръчани залози (Bet365)"
             empty = "<tr><td>Няма залог с достатъчна стойност.</td></tr>"
         else:
             title, empty = "Най-вероятни (няма коефициенти)", "<tr><td>Няма.</td></tr>"
         advice = f"<p><b>{title}</b></p><table>{''.join(pick_row(x) for x in picks) or empty}</table>"
+        advice += ("<p><b>По статистика (13 от 15 и повече)</b></p><table>"
+                   + ("".join(pick_row(x) for x in sure) or "<tr><td>Няма.</td></tr>") + "</table>")
         sections[current] += (f"<article><h3>{html.escape(hn)} – {html.escape(an)}</h3><small>{when:%d.%m, %H:%M}</small><br><small>{note}</small>"
                  f"<div class=bar><i style='flex:{p['1']};background:var(--h)'></i><i style='flex:{p['X']};background:var(--d)'></i>"
                  f"<i style='flex:{p['2']};background:var(--a)'></i></div>"
