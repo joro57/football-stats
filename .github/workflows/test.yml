@@ -1,0 +1,44 @@
+name: test
+on: workflow_dispatch
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          KEY: ${{ secrets.PITCHAPI_KEY }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request, urllib.error
+
+          def get(path):
+              req = urllib.request.Request(
+                  "https://api.pitchapi.dev/v1" + path,
+                  headers={"X-API-KEY": os.environ["KEY"],
+                           "User-Agent": "football-stats"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)["data"]
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"{path}: {e.code} {e.read().decode()}")
+
+          leagues = get("/leagues")["leagues"]
+          for l in leagues:
+              if "Premier League" in l["name"] or "Champions" in l["name"]:
+                  print(l["id"], l["name"], l.get("country_code"))
+
+          epl = [l for l in leagues if l["name"] == "Premier League"
+                 and str(l.get("country_code")).upper().startswith(("EN", "GB"))]
+          if not epl:
+              raise SystemExit("Няма намерена Висша лига, прати ми списъка горе")
+
+          matches = get(f"/leagues/{epl[0]['id']}/matches?season=2026/2027")["matches"]
+          print("Изиграни мачове:", len(matches))
+          m = max(matches, key=lambda x: str(x.get("time_utc") or x.get("date")))
+          print(json.dumps(m, ensure_ascii=False))
+
+          for p in get(f"/matches/{m['id']}/stats")["periods"]:
+              print("=== ПЕРИОД", {k: v for k, v in p.items() if k != "groups"})
+              for g in p.get("groups", []):
+                  for item in g.get("items", []):
+                      print(json.dumps(item, ensure_ascii=False))
+          EOF
