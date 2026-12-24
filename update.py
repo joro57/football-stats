@@ -115,6 +115,40 @@ def lineup_factor(team, games, xi, names):
     return min(1.15, max(0.8, 1 + 0.5 * (worth(xi) / usual - 1))), missing
 
 
+def extras(f, gh, ga, finished, db):
+    """Съдия (жълти картони) и директни двубои."""
+    stored = db["matches"]
+    ref = (get(f"/matches/{f['raw']['id']}") or {}).get("referee")
+    cards = lambda ms: [sum(v) for m in ms if (v := m["s"].get("All", {}).get("yellow")) and None not in v]
+    mean = lambda v: sum(v) / len(v) if v else 0
+    teams = [mean(cards(g)) for g in (gh, ga)]
+    out = ""
+    if all(teams):
+        expected = mean(teams)
+        league = mean(cards(m for m in stored.values() if m["league"] == f["league"]))
+        judged = cards(m for m in stored.values() if ref and m.get("ref") == ref)
+        if judged and league:
+            expected *= 1 + len(judged) / (len(judged) + 5) * (mean(judged) / league - 1)
+            out += (f"<p>Съдия: {html.escape(ref)}, средно {mean(judged):.1f} жълти в {len(judged)} мача "
+                    f"(лигата: {league:.1f})</p>")
+        else:
+            out += f"<p>Съдия: {html.escape(ref) if ref else 'още не е обявен'} (няма данни за картоните му)</p>"
+        out += f"<p>Очаквани жълти картони: <b>{expected:.1f}</b></p>"
+    rows = ""
+    for m in meetings(f, finished):
+        r, st = m["raw"], stored.get(m["raw"]["id"], {}).get("s", {}).get("All", {})
+        more = "".join(f", {name} {int(sum(st[k]))}" for k, name in (("corners", "корнери"), ("yellow", "жълти"))
+                       if st.get(k) and None not in st[k])
+        rows += (f"<tr><td>{m['time'][8:10]}.{m['time'][5:7]}.{m['time'][:4]} {html.escape(r['home_team']['name'])} – "
+                 f"{html.escape(r['away_team']['name'])}</td><td><b>{r['score_home']}:{r['score_away']}</b><small>{more}</small></td></tr>")
+    return out + f"<details><summary>Директни двубои</summary><table>{rows or '<tr><td>Няма за последните два сезона.</td></tr>'}</table></details>"
+
+
+def meetings(f, finished):
+    both = {f["h"], f["a"]}
+    return sorted((m for m in finished if {m["h"], m["a"]} == both), key=lambda m: m["time"], reverse=True)[:4]
+
+
 def history(team, matches):
     """Последните 15 мача в първенството (или в ШЛ, ако първенството не се следи)."""
     mine = [m for m in matches if team in (m["h"], m["a"])]
@@ -221,12 +255,19 @@ def strong(teams):
     return f"<details><summary>Над 80%: {len(found)} пазара</summary><table>{rows}</table></details>"
 
 
-STYLE = """:root{color-scheme:light dark;--bg:#f3f6f4;--card:#fff;--ink:#10231a;--mute:#5d7066;--h:#14734a;--d:#c9d3cd;--a:#23466e}
-@media(prefers-color-scheme:dark){:root{--bg:#0e1b15;--card:#172920;--ink:#e9f2ec;--mute:#9db2a6;--h:#3fbd82;--d:#43594d;--a:#6c9bd2}}
+STYLE = """:root{color-scheme:dark;--bg:#07170f;--card:#0d2619;--ink:#eef6f1;--mute:#9db2a6;--h:#19d47e;--d:#1f4a33;--a:#6c9bd2}
 body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.45 'Sofia Sans',system-ui,sans-serif}
 main{max-width:640px;margin:auto}h2{margin:28px 0 8px}article{background:var(--card);border-radius:12px;padding:14px;margin:10px 0}
 h3{margin:0;font-size:18px}small,.avg,th{color:var(--mute)}.bar{display:flex;height:10px;margin:10px 0 4px;gap:2px}
-nav{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}nav a{background:var(--card);color:var(--h);padding:10px 14px;border-radius:20px;text-decoration:none;font-weight:700}
+main:has(section:target) .home{display:none}.back{color:var(--h)}
+nav a{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--d);color:var(--ink);padding:14px 10px;border-radius:16px;text-decoration:none;line-height:1.2}
+nav a span{flex:1}nav a small{display:block;font-size:13px}nav em{color:var(--h);font-size:28px;font-style:normal}
+nav i{flex:none;width:40px;height:32px;border-radius:7px;font-style:normal;font-size:28px;text-align:center;line-height:32px}
+.en{background:linear-gradient(#ce1124,#ce1124) center/100% 7px no-repeat,linear-gradient(#ce1124,#ce1124) center/7px 100% no-repeat #fff}
+.es{background:linear-gradient(#c60b1e 25%,#ffc400 25% 75%,#c60b1e 75%)}.it{background:linear-gradient(90deg,#009246 33%,#fff 33% 66%,#ce2b37 66%)}
+.de{background:linear-gradient(#000 33%,#d00 33% 66%,#ffce00 66%)}.fr{background:linear-gradient(90deg,#0055a4 33%,#fff 33% 66%,#ef4135 66%)}
+.cl{color:#fff}
+nav{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
 section{display:none}section:target{display:block}summary{cursor:pointer;padding:10px 0;color:var(--h)}table{width:100%;border-collapse:collapse;font-size:14px}
 td,th{padding:5px 2px;border-bottom:1px solid var(--d);text-align:right}td:first-child{text-align:left}.sub td{font-weight:700;padding-top:12px}details details{padding-left:4px}"""
 
@@ -533,6 +574,7 @@ def main():
     recent = [m for m in finished if m["time"][:10] >= since]
     needed.update({m["raw"]["id"]: m for m in recent})
     names = db.setdefault("names", {})
+    needed.update({m["raw"]["id"]: m for f in upcoming for m in meetings(f, finished)})
     print(f"Предстоящи: {len(upcoming)}, нужни мачове: {len(needed)}")
     for mid, m in needed.items():
         if mid not in db["matches"]:
@@ -542,6 +584,10 @@ def main():
                 db["matches"][mid]["s"] = parse(m["raw"], stats, events)
         if mid in db["matches"] and not db["matches"][mid].get("p"):
             db["matches"][mid]["p"] = players(mid, names)
+        if mid in db["matches"] and "ref" not in db["matches"][mid]:
+            info = get(f"/matches/{mid}")
+            if info:
+                db["matches"][mid]["ref"] = info.get("referee")
 
     stored = list(db["matches"].values())
     update_odds(db, upcoming, now)
@@ -595,15 +641,21 @@ def main():
                  f"<i style='flex:{p['2']};background:var(--a)'></i></div>"
                  f"<div>1: <b>{p['1']}%</b> &nbsp; X: <b>{p['X']}%</b> &nbsp; 2: <b>{p['2']}%</b></div>"
                  f"<div>Над 1,5: {p['o15']}% &nbsp; Над 2,5: {p['o25']}% &nbsp; Гол/гол: {p['btts']}%</div>"
-                 + advice
+                 + advice + extras(f, gh, ga, finished, db)
                  + strong([(f["h"], hn, gh), (f["a"], an, ga)])
                  + compare([(f["h"], hn, gh), (f["a"], an, ga)], f"Статистика: последни {max(len(gh), len(ga))} мача")
                  + compare([(f["h"], hn, [x for x in gh if x["h"] == f["h"]]), (f["a"], an, [x for x in ga if x["a"] == f["a"]])],
                            "Домакинът у дома, гостът навън") + "</article>")
 
-    menu = "".join(f"<a href='#l{i}'>{name}</a>" for i, name in enumerate(order))
-    body = f"<nav>{menu}<a href='bets.html'>Моите залози</a><a href='history.html'>История</a></nav>" + "".join(
-        f"<section id=l{i}><h2>{name}</h2>{sections.get(name) or '<p>Няма мачове в следващите 15 дни.</p>'}</section>"
+    lands = [("en", "Англия"), ("es", "Испания"), ("it", "Италия"), ("de", "Германия"), ("fr", "Франция"), ("cl", "UEFA")]
+    card = lambda href, icon, title, under: f"<a href='{href}'>{icon}<span><b>{title}</b><small>{under}</small></span><em>›</em></a>"
+    menu = "".join(card(f"#l{i}", f"<i class='flag {lands[i][0]}'>{'★' if lands[i][0] == 'cl' else ''}</i>", name, lands[i][1])
+                   for i, name in enumerate(order))
+    menu += card("bets.html", "<i>📊</i>", "Моите залози", "Статистика и резултати")
+    menu += card("history.html", "<i>🕘</i>", "История", "Предишни прогнози")
+    body = f"<nav class=home>{menu}</nav>" + "".join(
+        f"<section id=l{i}><p><a class=back href='#'>← Всички лиги</a></p><h2>{name}</h2>"
+        f"{sections.get(name) or '<p>Няма мачове в следващите 15 дни.</p>'}</section>"
         for i, name in enumerate(order))
     results = {f["raw"]["id"]: db["matches"][f["raw"]["id"]]["s"] for f in recent if f["raw"]["id"] in db["matches"]}
     games = [{"id": f["raw"]["id"], "l": f["league"], "h": f["raw"]["home_team"]["name"], "a": f["raw"]["away_team"]["name"],
@@ -626,8 +678,8 @@ def main():
     with open("site/index.html", "w", encoding="utf-8") as out:
         out.write("<!doctype html><html lang=bg><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
                   "<title>Футболни прогнози</title><link href='https://fonts.googleapis.com/css2?family=Sofia+Sans:wght@400;700&display=swap' rel=stylesheet>"
-                  f"<style>{STYLE}</style><main><h1>Футболни прогнози</h1>"
-                  f"<small>Обновено {now.astimezone(sofia):%d.%m.%Y, %H:%M}. {record} Прогнозите са вероятности, не сигурни резултати. "
+                  f"<style>{STYLE}</style><main><h1>⚽ Футболни прогнози</h1>"
+                  f"<small class=home>Обновено {now.astimezone(sofia):%d.%m.%Y, %H:%M}. {record} Прогнозите са вероятности, не сигурни резултати. "
                   "В Шампионската лига сравнението между различни първенства е по-неточно.</small>"
                   f"{body}<p><small>Коефициенти: <a href='https://5dollarfootballapi.com'>Football data by 5DollarFootballAPI</a></small></p></main></html>")
     with open("site/history.html", "w", encoding="utf-8") as out:
