@@ -10,14 +10,19 @@ LEAGUES = [("Висша лига", ["premierleague"], ("EN", "GB")),
 CL = "Шампионска лига"
 SEASONS = ["2025/2026", "2026/2027"]
 KEYS = {"sot": "ShotsOnTarget", "corners": "corners", "yellow": "yellow_cards",
-        "red": "red_cards", "xg": "expected_goals"}
+        "red": "red_cards", "xg": "expected_goals",
+        "shots": "total_shots", "fouls": "fouls", "offsides": "Offsides", "saves": "keeper_saves"}
 PERIODS = [("All", "Цял мач"), ("FirstHalf", "1-во полувреме"), ("SecondHalf", "2-ро полувреме")]
 # (ключ, име, ((за отбор: цял мач), (за отбор: полувреме)), ((общо: цял мач), (общо: полувреме)))
 MARKETS = [("g", "Голове", ([0.5, 1.5, 2.5], [0.5, 1.5]), ([1.5, 2.5, 3.5], [0.5, 1.5])),
            ("corners", "Корнери", ([2.5, 3.5, 4.5, 5.5, 6.5], [0.5, 1.5, 2.5, 3.5]), ([8.5, 9.5, 10.5], [3.5, 4.5, 5.5])),
            ("sot", "Точни удари", ([2.5, 3.5, 4.5, 5.5], [0.5, 1.5, 2.5]), ([7.5, 8.5, 9.5], [3.5, 4.5])),
            ("yellow", "Жълти картони", ([0.5, 1.5, 2.5], [0.5, 1.5]), ([2.5, 3.5, 4.5], [0.5, 1.5, 2.5])),
-           ("red", "Червени картони", ([0.5], [0.5]), ([0.5], [0.5]))]
+           ("red", "Червени картони", ([0.5], [0.5]), ([0.5], [0.5])),
+           ("shots", "Удари", ([8.5, 10.5, 12.5, 14.5], [3.5, 5.5]), ([20.5, 23.5, 26.5], [9.5, 11.5])),
+           ("fouls", "Фалове", ([8.5, 10.5, 12.5], [4.5, 5.5]), ([20.5, 23.5, 26.5], [9.5, 11.5])),
+           ("offsides", "Засади", ([0.5, 1.5, 2.5], [0.5, 1.5]), ([2.5, 3.5, 4.5], [0.5, 1.5])),
+           ("saves", "Спасявания", ([1.5, 2.5, 3.5], [0.5, 1.5]), ([4.5, 5.5, 6.5], [1.5, 2.5]))]
 
 def get(path):
     req = urllib.request.Request("https://api.pitchapi.dev/v1" + path,
@@ -82,14 +87,16 @@ def players(mid, names):
         team = lu[key + "_team"]["id"]
         starters = (lu.get(key) or {}).get("starters") or []
         names.update({x["player_id"]: x["name"] for x in starters})
-        value = {}
+        value, tally = {}, {}
         for x in pl:
             if x["team_id"] == team:
                 found = {v["key"]: v["stat"].get("value") for g in x["stats"] for v in g["stats"].values()}
                 c = found.get("xg_and_xa", found.get("expected_goals")) or 0
+                tally[x["player"]["id"]] = [found.get(k) or 0 for k in ("goals", "total_shots", "ShotsOnTarget", "assists")]
+                names[x["player"]["id"]] = x["player"].get("name", "?")
                 if c:
                     value[x["player"]["id"]] = round(c, 2)
-        out[side] = {"xi": [x["player_id"] for x in starters], "c": value}
+        out[side] = {"xi": [x["player_id"] for x in starters], "c": value, "s": tally}
     return out
 
 
@@ -147,6 +154,74 @@ def extras(f, gh, ga, finished, db):
 def meetings(f, finished):
     both = {f["h"], f["a"]}
     return sorted((m for m in finished if {m["h"], m["a"]} == both), key=lambda m: m["time"], reverse=True)[:4]
+
+
+def overview(f, hn, an, gh, ga, finished):
+    """Място, последни 5 резултата и изход на полувремето."""
+    season = [m for m in finished if m["league"] == f["league"] and m["time"] >= "2026-07-01"]
+    table = {}
+    for m in season:
+        x, y = m["raw"]["score_home"], m["raw"]["score_away"]
+        for team, a, b in ((m["h"], x, y), (m["a"], y, x)):
+            row = table.setdefault(team, [0, 0, 0])
+            row[0] += 3 if a > b else 1 if a == b else 0
+            row[1] += a - b
+            row[2] += a
+    order = sorted(table, key=table.get, reverse=True)
+    out, half = "", ""
+    for team, name, games in ((f["h"], hn, gh), (f["a"], an, ga)):
+        mine = sorted((m for m in finished if team in (m["h"], m["a"]) and m["league"] != CL),
+                      key=lambda m: m["time"], reverse=True)[:5]
+        marks = ""
+        for m in reversed(mine):
+            a, b = m["raw"]["score_home"], m["raw"]["score_away"]
+            if m["a"] == team:
+                a, b = b, a
+            letter, cls = ("П", "w") if a > b else ("Р", "d") if a == b else ("З", "l")
+            marks += f"<u class={cls}>{letter}</u>"
+        place = f"{order.index(team) + 1}. място, {table[team][0]} т." if f["league"] != CL and team in table else ""
+        out += f"<div class=form><span>{html.escape(name)}<small> {place}</small></span><span>{marks}</span></div>"
+        lead = draw = behind = held = 0
+        for m in games:
+            v, end = m["s"].get("FirstHalf", {}).get("g"), m["s"]["All"]["g"]
+            if not v:
+                continue
+            i = 0 if m["h"] == team else 1
+            if v[i] > v[1 - i]:
+                lead += 1
+                held += end[i] > end[1 - i]
+            elif v[i] == v[1 - i]:
+                draw += 1
+            else:
+                behind += 1
+        half += (f"<tr><td>{html.escape(name)}</td><td>{lead}</td><td>{draw}</td><td>{behind}</td>"
+                 f"<td>{held}/{lead}</td></tr>")
+    half = ("<p><b>Резултат на полувремето</b></p><table><tr><th></th><th>води</th><th>равен</th><th>губи</th>"
+            f"<th>задържа победа</th></tr>{half}</table>")
+    return out, half
+
+
+def squad(f, hn, an, gh, ga, names):
+    out = ""
+    for team, name, games in ((f["h"], hn, gh), (f["a"], an, ga)):
+        total = {}
+        for m in games:
+            side = m.get("p", {}).get("h" if m["h"] == team else "a", {})
+            for i, v in side.get("s", {}).items():
+                t = total.setdefault(i, [0, 0, 0, 0, 0, 0])
+                t[0] += 1
+                for k in range(4):
+                    t[k + 1] += v[k]
+                t[5] += m.get("cards", []).count(i)
+        rows = "".join(f"<tr><td>{html.escape(names.get(i, '?'))}</td>" + "".join(f"<td>{v:g}</td>" for v in t) + "</tr>"
+                       for i, t in sorted(total.items(), key=lambda x: (x[1][1], x[1][3], x[1][2]), reverse=True)[:7])
+        out += (f"<p><b>{html.escape(name)}</b></p><table class=pl><tr><th></th><th>М</th><th>Гол</th><th>Уд</th>"
+                f"<th>Точ</th><th>Ас</th><th>ЖК</th></tr>{rows}</table>")
+    return out
+
+
+def panel(match, title, content):
+    return f"<details class=p name=m{match}><summary>{title}</summary>{content}</details>"
 
 
 def history(team, matches):
@@ -219,18 +294,21 @@ def compare(teams, title):
             against = [[p[1] for p in d] for d in data]
             total = [[p[0] + p[1] for p in d] for d in data]
             half = 0 if period == "All" else 1
-            line_name = lambda x: "над " + str(x).replace(".", ",")
-            out += f"<h4>{market}</h4><table><tr><th></th>{head}</tr>"
-            out += row("Средно за отбора", [mean_of(v) for v in own])
-            out += row("Средно против", [mean_of(v) for v in against])
-            out += row("Средно общо", [mean_of(v) for v in total])
-            out += "<tr class=sub><td colspan=3>Само за отбора</td></tr>"
-            for x in own_lines[half]:
-                out += row(line_name(x), [hits(v, x) for v in own])
-            out += "<tr class=sub><td colspan=3>Общо в мача</td></tr>"
-            for x in total_lines[half]:
-                out += row(line_name(x), [hits(v, x) for v in total])
-            out += "</table>"
+            wide = lambda label, values: f"<tr><td>{label}</td>" + "".join(f"<td colspan=2>{v}</td>" for v in values) + "</tr>"
+            def both(values, line):
+                if not values:
+                    return "<td>–</td><td>–</td>"
+                n = sum(v > line for v in values)
+                return f"<td><b>{n}</b><small>/{len(values)}</small></td><td>{len(values) - n}<small>/{len(values)}</small></td>"
+            out += f"<details class=m><summary>{market}</summary><table><tr><th></th>"
+            out += "".join(f"<th colspan=2>{html.escape(name)}</th>" for _, name, _ in teams) + "</tr>"
+            out += wide("Средно за", [mean_of(v) for v in own]) + wide("Средно против", [mean_of(v) for v in against])
+            out += wide("Средно общо", [mean_of(v) for v in total])
+            for heading, groups, lines in (("Само отборът", own, own_lines[half]), ("Общо в мача", total, total_lines[half])):
+                out += f"<tr class=sub><td>{heading}</td>" + "<th>над</th><th>под</th>" * 2 + "</tr>"
+                for x in lines:
+                    out += f"<tr><td>{str(x).replace('.', ',')}</td>" + "".join(both(v, x) for v in groups) + "</tr>"
+            out += "</table></details>"
         out += "</details>"
     return out + "</details>"
 
@@ -251,8 +329,8 @@ def strong(teams):
                             label = f"{market} над {str(x).replace('.', ',')}, {period_name.lower()}<br><small>{html.escape(scope)}</small>"
                             found.append((n / len(values), f"<tr><td>{label}</td><td>{n}/{len(values)} <b>{round(100 * n / len(values))}%</b></td></tr>"))
     found.sort(key=lambda f: -f[0])
-    rows = "".join(r for _, r in found) or "<tr><td>Няма такива.</td></tr>"
-    return f"<details><summary>Над 80%: {len(found)} пазара</summary><table>{rows}</table></details>"
+    rows = "".join(r for _, r in found[:15]) or "<tr><td>Няма такива.</td></tr>"
+    return f"<details><summary>Над 80% ({len(found)} пазара, най-силните 15)</summary><table>{rows}</table></details>"
 
 
 STYLE = """:root{color-scheme:dark;--bg:#07170f;--card:#0d2619;--ink:#eef6f1;--mute:#9db2a6;--h:#19d47e;--d:#1f4a33;--a:#6c9bd2}
@@ -267,6 +345,9 @@ nav i{flex:none;width:40px;height:32px;border-radius:7px;font-style:normal;font-
 .es{background:linear-gradient(#c60b1e 25%,#ffc400 25% 75%,#c60b1e 75%)}.it{background:linear-gradient(90deg,#009246 33%,#fff 33% 66%,#ce2b37 66%)}
 .de{background:linear-gradient(#000 33%,#d00 33% 66%,#ffce00 66%)}.fr{background:linear-gradient(90deg,#0055a4 33%,#fff 33% 66%,#ef4135 66%)}
 .cl{color:#fff}
+.p{border:1px solid var(--d);border-radius:10px;padding:0 10px;margin-top:8px}.p>summary{font-weight:700}.m{border-top:1px solid var(--d)}
+.form{display:flex;justify-content:space-between;gap:8px;margin-top:8px;font-size:14px}u{display:inline-block;width:20px;text-align:center;border-radius:4px;margin-left:3px;text-decoration:none;color:#07170f;font-weight:700}
+u.w{background:var(--h)}u.d{background:#c9b458}u.l{background:#e06560}.pl{font-size:13px}
 nav{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
 section{display:none}section:target{display:block}summary{cursor:pointer;padding:10px 0;color:var(--h)}table{width:100%;border-collapse:collapse;font-size:14px}
 td,th{padding:5px 2px;border-bottom:1px solid var(--d);text-align:right}td:first-child{text-align:left}.sub td{font-weight:700;padding-top:12px}details details{padding-left:4px}"""
@@ -280,7 +361,7 @@ button{background:var(--h);color:var(--bg);font-weight:700}.mini{width:auto;padd
 <main><p><a href="./" style="color:var(--h)">← Прогнози</a></p><h1>Моите залози</h1>
 <form id=f><select id=pick><option value="">Избери мач или попълни ръчно</option></select>
 <select id=league></select><input id=home placeholder="Домакин" required><input id=away placeholder="Гост" required>
-<select id=type><option value=res>Краен изход</option><option value=g>Голове</option><option value=corners>Корнери</option><option value=sot>Точни удари</option><option value=yellow>Жълти картони</option><option value=red>Червени картони</option><option value=btts>Гол/гол</option><option value=other>Друг (отбелязвам ръчно)</option></select>
+<select id=type><option value=res>Краен изход</option><option value=g>Голове</option><option value=corners>Корнери</option><option value=sot>Точни удари</option><option value=yellow>Жълти картони</option><option value=red>Червени картони</option><option value=btts>Гол/гол</option><option value=shots>Удари</option><option value=fouls>Фалове</option><option value=offsides>Засади</option><option value=saves>Спасявания</option><option value=other>Друг (отбелязвам ръчно)</option></select>
 <select id=period><option value=All>Цял мач</option><option value=FirstHalf>1-во полувреме</option><option value=SecondHalf>2-ро полувреме</option></select>
 <select id=pickres><option value=1>1 (домакин)</option><option value=X>X (равен)</option><option value=2>2 (гост)</option></select>
 <select id=scope><option value=t>Общо в мача</option><option value=h>Само домакинът</option><option value=a>Само гостът</option></select>
@@ -321,7 +402,7 @@ $("f").onsubmit=e=>{e.preventDefault();const stake=num($("stake").value),odds=nu
  if(tot&&!(line>=0))return alert("Попълни границата, напр. 1,5.");
  if(type=="other"&&!v("market").trim())return alert("Опиши залога.");
  const per={All:"цял мач",FirstHalf:"1-во полувреме",SecondHalf:"2-ро полувреме"}[v("period")];
- const what={g:"голове",corners:"корнери",sot:"точни удари",yellow:"жълти картони",red:"червени картони"}[type];
+ const what={g:"голове",corners:"корнери",sot:"точни удари",yellow:"жълти картони",red:"червени картони",shots:"удари",fouls:"фалове",offsides:"засади",saves:"спасявания"}[type];
  const market=type=="other"?v("market").trim():type=="res"?`Изход ${v("pickres")}, ${per}`:type=="btts"?`Гол/гол ${v("yes")=="y"?"да":"не"}, ${per}`:`${{t:"Общо",h,a}[v("scope")]}: ${v("dir")=="o"?"над":"под"} ${line} ${what}, ${per}`;
  const team=type=="res"?{1:"h",2:"a"}[v("pickres")]||"":tot&&v("scope")!="t"?v("scope"):"";
  const same=m&&m.h==h&&m.a==a;
@@ -461,7 +542,7 @@ def sure_picks(f, gh, ga, hn, an):
     for period, period_name in PERIODS:
         half = 0 if period == "All" else 1
         for key, market, own_lines, total_lines in MARKETS:
-            if key in ("yellow", "red"):
+            if key in ("yellow", "red", "fouls", "offsides", "saves"):
                 continue
             for scope, sides, lines in (("t", ((f["h"], gh), (f["a"], ga)), total_lines[half]),
                                         ("h", ((f["h"], gh),), own_lines[half]), ("a", ((f["a"], ga),), own_lines[half])):
@@ -577,11 +658,14 @@ def main():
     needed.update({m["raw"]["id"]: m for f in upcoming for m in meetings(f, finished)})
     print(f"Предстоящи: {len(upcoming)}, нужни мачове: {len(needed)}")
     for mid, m in needed.items():
-        if mid not in db["matches"]:
+        if db["matches"].get(mid, {}).get("v") != 2:
             stats, events = get(f"/matches/{mid}/stats"), get(f"/matches/{mid}/events")
             if stats and events:
                 db["matches"][mid] = {k: m[k] for k in ("league", "time", "h", "a")}
                 db["matches"][mid]["s"] = parse(m["raw"], stats, events)
+                db["matches"][mid]["v"] = 2
+                db["matches"][mid]["cards"] = [e["player"]["id"] for e in events["events"]
+                                               if e["event_type"] == "yellowcard" and e.get("player")]
         if mid in db["matches"] and not db["matches"][mid].get("p"):
             db["matches"][mid]["p"] = players(mid, names)
         if mid in db["matches"] and "ref" not in db["matches"][mid]:
@@ -636,16 +720,20 @@ def main():
         advice = f"<p><b>{title}</b></p><table>{''.join(pick_row(x) for x in picks) or empty}</table>"
         advice += ("<p><b>По статистика (13 от 15 и повече)</b></p><table>"
                    + ("".join(pick_row(x) for x in sure) or "<tr><td>Няма.</td></tr>") + "</table>")
+        form, half = overview(f, hn, an, gh, ga, finished)
         sections[current] += (f"<article><h3>{html.escape(hn)} – {html.escape(an)}</h3><small>{when:%d.%m, %H:%M}</small><br><small>{note}</small>"
                  f"<div class=bar><i style='flex:{p['1']};background:var(--h)'></i><i style='flex:{p['X']};background:var(--d)'></i>"
                  f"<i style='flex:{p['2']};background:var(--a)'></i></div>"
                  f"<div>1: <b>{p['1']}%</b> &nbsp; X: <b>{p['X']}%</b> &nbsp; 2: <b>{p['2']}%</b></div>"
                  f"<div>Над 1,5: {p['o15']}% &nbsp; Над 2,5: {p['o25']}% &nbsp; Гол/гол: {p['btts']}%</div>"
-                 + advice + extras(f, gh, ga, finished, db)
-                 + strong([(f["h"], hn, gh), (f["a"], an, ga)])
-                 + compare([(f["h"], hn, gh), (f["a"], an, ga)], f"Статистика: последни {max(len(gh), len(ga))} мача")
-                 + compare([(f["h"], hn, [x for x in gh if x["h"] == f["h"]]), (f["a"], an, [x for x in ga if x["a"] == f["a"]])],
-                           "Домакинът у дома, гостът навън") + "</article>")
+                 + form
+                 + panel(m["id"], "💡 Препоръки", advice + strong([(f["h"], hn, gh), (f["a"], an, ga)]))
+                 + panel(m["id"], "📊 Статистика", half
+                         + compare([(f["h"], hn, gh), (f["a"], an, ga)], f"Последни {max(len(gh), len(ga))} мача")
+                         + compare([(f["h"], hn, [x for x in gh if x["h"] == f["h"]]), (f["a"], an, [x for x in ga if x["a"] == f["a"]])],
+                                   "Домакинът у дома, гостът навън"))
+                 + panel(m["id"], "👥 Играчи", squad(f, hn, an, gh, ga, names))
+                 + panel(m["id"], "ℹ️ Съдия и двубои", extras(f, gh, ga, finished, db)) + "</article>")
 
     lands = [("en", "Англия"), ("es", "Испания"), ("it", "Италия"), ("de", "Германия"), ("fr", "Франция"), ("cl", "UEFA")]
     card = lambda href, icon, title, under: f"<a href='{href}'>{icon}<span><b>{title}</b><small>{under}</small></span><em>›</em></a>"
