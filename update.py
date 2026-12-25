@@ -2,12 +2,18 @@ import datetime as dt, difflib, html, json, math, os, time, unicodedata, urllib.
 from zoneinfo import ZoneInfo
 
 LEAGUES = [("Висша лига", ["premierleague"], ("EN", "GB")),
+           ("Чемпиъншип", ["championship", "eflchampionship"], ("EN", "GB")),
            ("Ла Лига", ["laliga", "primeradivision"], ("ES",)),
            ("Серия А", ["seriea"], ("IT",)),
            ("Бундеслига", ["bundesliga"], ("GE", "DE")),
            ("Лига 1", ["ligue1"], ("FR",)),
-           ("Шампионска лига", ["championsleague", "uefachampionsleague"], ())]
+           ("Шампионска лига", ["championsleague", "uefachampionsleague"], ()),
+           ("Лига Европа", ["europaleague", "uefaeuropaleague"], ()),
+           ("Лига на конференциите", ["conferenceleague", "europaconferenceleague", "uefaconferenceleague",
+                                      "uefaeuropaconferenceleague"], ())]
 CL = "Шампионска лига"
+CUPS = (CL, "Лига Европа", "Лига на конференциите")
+TOP5 = ("Висша лига", "Ла Лига", "Серия А", "Бундеслига", "Лига 1")  # само за тях има коефициенти
 SEASONS = ["2025/2026", "2026/2027"]
 KEYS = {"sot": "ShotsOnTarget", "corners": "corners", "yellow": "yellow_cards",
         "red": "red_cards", "xg": "expected_goals",
@@ -170,7 +176,7 @@ def overview(f, hn, an, gh, ga, finished):
     order = sorted(table, key=table.get, reverse=True)
     out, half = "", ""
     for team, name, games in ((f["h"], hn, gh), (f["a"], an, ga)):
-        mine = sorted((m for m in finished if team in (m["h"], m["a"]) and m["league"] != CL),
+        mine = sorted((m for m in finished if team in (m["h"], m["a"]) and m["league"] not in CUPS),
                       key=lambda m: m["time"], reverse=True)[:5]
         marks = ""
         for m in reversed(mine):
@@ -179,7 +185,7 @@ def overview(f, hn, an, gh, ga, finished):
                 a, b = b, a
             letter, cls = ("П", "w") if a > b else ("Р", "d") if a == b else ("З", "l")
             marks += f"<u class={cls}>{letter}</u>"
-        place = f"{order.index(team) + 1}. място, {table[team][0]} т." if f["league"] != CL and team in table else ""
+        place = f"{order.index(team) + 1}. място, {table[team][0]} т." if f["league"] not in CUPS and team in table else ""
         out += f"<div class=form><span>{html.escape(name)}<small> {place}</small></span><span>{marks}</span></div>"
         lead = draw = behind = held = 0
         for m in games:
@@ -227,7 +233,7 @@ def panel(match, title, content):
 def history(team, matches):
     """Последните 15 мача в първенството (или в ШЛ, ако първенството не се следи)."""
     mine = [m for m in matches if team in (m["h"], m["a"])]
-    domestic = [m for m in mine if m["league"] != CL]
+    domestic = [m for m in mine if m["league"] not in CUPS]
     return sorted(domestic or mine, key=lambda m: m["time"], reverse=True)[:15]
 
 
@@ -344,7 +350,7 @@ nav i{flex:none;width:40px;height:32px;border-radius:7px;font-style:normal;font-
 .en{background:linear-gradient(#ce1124,#ce1124) center/100% 7px no-repeat,linear-gradient(#ce1124,#ce1124) center/7px 100% no-repeat #fff}
 .es{background:linear-gradient(#c60b1e 25%,#ffc400 25% 75%,#c60b1e 75%)}.it{background:linear-gradient(90deg,#009246 33%,#fff 33% 66%,#ce2b37 66%)}
 .de{background:linear-gradient(#000 33%,#d00 33% 66%,#ffce00 66%)}.fr{background:linear-gradient(90deg,#0055a4 33%,#fff 33% 66%,#ef4135 66%)}
-.cl{color:#fff}
+.cl{color:#fff}.el{color:#ff9d2e}.ecl{color:#19d47e}
 .p{border:1px solid var(--d);border-radius:10px;padding:0 10px;margin-top:8px}.p>summary{font-weight:700}.m{border-top:1px solid var(--d)}
 .form{display:flex;justify-content:space-between;gap:8px;margin-top:8px;font-size:14px}u{display:inline-block;width:20px;text-align:center;border-radius:4px;margin-left:3px;text-decoration:none;color:#07170f;font-weight:700}
 u.w{background:var(--h)}u.d{background:#c9b458}u.l{background:#e06560}.pl{font-size:13px}
@@ -457,7 +463,7 @@ def update_odds(db, upcoming, now):
     for f in sorted(upcoming, key=lambda f: f["time"]):
         m = f["raw"]
         start = dt.datetime.fromisoformat(f["time"].replace("Z", "+00:00"))
-        if f["league"] == CL or start - now > dt.timedelta(days=4):
+        if f["league"] not in TOP5 or start - now > dt.timedelta(days=4):
             continue
         entry = store.setdefault(m["id"], {"fid": None, "at": 0, "odds": {}})
         age = time.time() - entry["at"]
@@ -735,9 +741,9 @@ def main():
                  + panel(m["id"], "👥 Играчи", squad(f, hn, an, gh, ga, names))
                  + panel(m["id"], "ℹ️ Съдия и двубои", extras(f, gh, ga, finished, db)) + "</article>")
 
-    lands = [("en", "Англия"), ("es", "Испания"), ("it", "Италия"), ("de", "Германия"), ("fr", "Франция"), ("cl", "UEFA")]
+    lands = [("en", "Англия"), ("en", "Англия, 2-ра дивизия"), ("es", "Испания"), ("it", "Италия"), ("de", "Германия"), ("fr", "Франция"), ("cl", "UEFA"), ("cl el", "UEFA"), ("cl ecl", "UEFA")]
     card = lambda href, icon, title, under: f"<a href='{href}'>{icon}<span><b>{title}</b><small>{under}</small></span><em>›</em></a>"
-    menu = "".join(card(f"#l{i}", f"<i class='flag {lands[i][0]}'>{'★' if lands[i][0] == 'cl' else ''}</i>", name, lands[i][1])
+    menu = "".join(card(f"#l{i}", f"<i class='flag {lands[i][0]}'>{'★' if lands[i][0].startswith('cl') else ''}</i>", name, lands[i][1])
                    for i, name in enumerate(order))
     menu += card("bets.html", "<i>📊</i>", "Моите залози", "Статистика и резултати")
     menu += card("history.html", "<i>🕘</i>", "История", "Предишни прогнози")
@@ -768,7 +774,7 @@ def main():
                   "<title>Футболни прогнози</title><link href='https://fonts.googleapis.com/css2?family=Sofia+Sans:wght@400;700&display=swap' rel=stylesheet>"
                   f"<style>{STYLE}</style><main><h1>⚽ Футболни прогнози</h1>"
                   f"<small class=home>Обновено {now.astimezone(sofia):%d.%m.%Y, %H:%M}. {record} Прогнозите са вероятности, не сигурни резултати. "
-                  "В Шампионската лига сравнението между различни първенства е по-неточно.</small>"
+                  "В европейските турнири сравнението между различни първенства е по-неточно.</small>"
                   f"{body}<p><small>Коефициенти: <a href='https://5dollarfootballapi.com'>Football data by 5DollarFootballAPI</a></small></p></main></html>")
     with open("site/history.html", "w", encoding="utf-8") as out:
         out.write(history_page(db))
