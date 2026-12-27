@@ -368,8 +368,8 @@ input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;m
 button{background:var(--h);color:var(--bg);font-weight:700}.mini{width:auto;padding:4px 10px;margin:4px 6px 0 0;font-size:14px;background:var(--card);color:var(--ink)}
 .g{color:var(--h)}.r{color:#d9534f}.track{height:8px;margin:4px 0 10px}.track i{display:block;height:8px;border-radius:4px;background:currentColor}</style>
 <main><p><a href="./" style="color:var(--h)">← Прогнози</a></p><h1>Моите залози</h1>
-<form id=f><select id=pick><option value="">Избери мач или попълни ръчно</option></select>
-<select id=league></select><input id=home placeholder="Домакин" required><input id=away placeholder="Гост" required>
+<form id=f><select id=league></select><select id=pick></select>
+<input id=home placeholder="Домакин" required><input id=away placeholder="Гост" required>
 <select id=type><option value=res>Краен изход</option><option value=g>Голове</option><option value=corners>Корнери</option><option value=sot>Точни удари</option><option value=yellow>Жълти картони</option><option value=red>Червени картони</option><option value=btts>Гол/гол</option><option value=shots>Удари</option><option value=fouls>Фалове</option><option value=offsides>Засади</option><option value=saves>Спасявания</option><option value=other>Друг (отбелязвам ръчно)</option></select>
 <select id=period><option value=All>Цял мач</option><option value=FirstHalf>1-во полувреме</option><option value=SecondHalf>2-ро полувреме</option></select>
 <select id=pickres><option value=1>1 (домакин)</option><option value=X>X (равен)</option><option value=2>2 (гост)</option></select>
@@ -391,7 +391,9 @@ const num=t=>parseFloat(String(t).replace(",","."));
 const profit=b=>b.res=="w"?b.stake*(b.odds-1):b.res=="l"?-b.stake:0;
 const money=v=>`<b class="${v<0?"r":"g"}">${v>0?"+":""}${v.toFixed(2)} €</b>`;
 L.forEach(n=>$("league").add(new Option(n)));
-M.forEach((m,i)=>$("pick").add(new Option(`${m.d} ${m.h} – ${m.a}`,i)));
+function fill(){$("pick").innerHTML="";$("pick").add(new Option("Избери мач или попълни ръчно",""));
+ M.forEach((m,i)=>{if(m.l==$("league").value)$("pick").add(new Option(`${m.d} ${m.h} – ${m.a}`,i))})}
+$("league").onchange=fill;fill();
 const show=()=>{const t=$("type").value,tot=!["res","btts","other"].includes(t);
  [["period",t!="other"],["pickres",t=="res"],["scope",tot],["dir",tot],["line",tot],["yes",t=="btts"],["market",t=="other"]].forEach(([i,on])=>$(i).hidden=!on)};
 $("type").onchange=show;show();
@@ -408,14 +410,14 @@ function one(mid,b,inCombo){if(inCombo&&(b.type=="yellow"||b.type=="red"))return
  return n==b.line&&!inCombo?"v":(n>b.line)==(b.dir=="o")?"w":"l"}
 function auto(){let changed=false;bets.forEach(b=>{if(!b.res&&!b.manual){const r=settle(b);if(r){b.res=r;changed=true}}});if(changed)save()}
 if(typeof fetch=="function")fetch("results.json",{cache:"no-store"}).then(r=>r.json()).then(d=>{R=d;auto()}).catch(()=>{});
-$("pick").onchange=e=>{const m=M[e.target.value];if(m){$("league").value=m.l;$("home").value=m.h;$("away").value=m.a}};
+$("pick").onchange=e=>{const m=M[e.target.value];if(m){$("home").value=m.h;$("away").value=m.a}};
 $("f").onsubmit=e=>{e.preventDefault();const stake=num($("stake").value),odds=num($("odds").value);
  if(!(stake>0&&odds>1))return alert("Сумата трябва да е над 0, а коефициентът над 1.");
  const b={id:Date.now(),league:$("league").value,h:$("home").value.trim(),a:$("away").value.trim(),stake,odds,res:""};
  const m=M[$("pick").value];b.mid=m&&m.h==b.h&&m.a==b.a?m.id:"";
  if(legs.length)Object.assign(b,{type:"combo",team:"",legs,market:`Комбиниран (${legs.length} селекции)`});
  else{const one=leg();if(!one)return;Object.assign(b,one)}
- bets.push(b);legs=[];drawLegs();e.target.reset();show();save();auto()};
+ bets.push(b);legs=[];drawLegs();const lg=b.league;e.target.reset();$("league").value=lg;fill();show();save();auto()};
 let legs=[];
 function leg(){const v=i=>$(i).value,type=v("type"),line=num(v("line")),h=v("home").trim()||"Домакин",a=v("away").trim()||"Гост";
  const tot=!["res","btts","other"].includes(type);
@@ -437,7 +439,7 @@ function chart(){let t=0;const v=[0,...bets.filter(b=>b.res=="w"||b.res=="l").ma
  return `<h2>Печалба във времето</h2><article><svg viewBox="0 0 300 100" width="100%"><line x1=0 x2=300 y1=${y(0)} y2=${y(0)} stroke="var(--d)"/><polyline fill=none stroke="var(--h)" stroke-width=2 points="${v.map((x,i)=>i/(v.length-1)*300+","+y(x)).join(" ")}"/></svg></article>`}
 function draw(){const done=bets.filter(b=>b.res=="w"||b.res=="l"),st=done.reduce((a,b)=>a+b.stake,0),pr=done.reduce((a,b)=>a+profit(b),0),w=done.filter(b=>b.res=="w").length;
  $("out").innerHTML=`<h2>Общо</h2><article>Баланс: ${money(pr)}<br>Заложени: ${st.toFixed(2)} €<br>Доходност: ${st?(pr/st*100).toFixed(1):0}%<br>Познати: ${done.length?Math.round(w/done.length*100):0}% (${w}/${done.length})</article>`
- +chart()+group("По лиги",b=>[b.league])+group("По отбори",b=>b.team?[b[b.team]]:[b.h,b.a])
+ +chart()+group("По лиги",b=>[b.league])
  +"<h2>Залози</h2>"+[...bets].reverse().map(b=>`<article><b>${esc(b.h)} – ${esc(b.a)}</b><br>${esc(b.market)}<br>${(b.legs||[]).map(l=>`<small>${{w:"✅",l:"❌"}[one(b.mid,l,true)]||"▫️"} ${esc(l.market)}</small><br>`).join("")}<small>${b.stake} € при ${b.odds}</small> ${{w:"Печеливш "+money(profit(b)),l:"Губещ "+money(profit(b)),v:"Върнат"}[b.res]||"Чака"}<br>${[["w","Печеливш"],["l","Губещ"],["v","Върнат"],["x","Изтрий"]].map(([k,n])=>`<button class=mini data-id=${b.id} data-k=${k}>${n}</button>`).join("")}</article>`).join("")}
 $("out").onclick=e=>{const {id,k}=e.target.dataset;if(!k)return;if(k=="x"){if(!confirm("Да изтрия ли залога?"))return;bets=bets.filter(b=>b.id!=id)}else{const b=bets.find(b=>b.id==id);b.res=k;b.manual=true}save()};
 $("exp").onclick=()=>navigator.clipboard.writeText(JSON.stringify(bets)).then(()=>alert("Копирано. Постави го в Notes."));
@@ -585,6 +587,54 @@ def sure_picks(f, gh, ga, hn, an):
     return sorted(found.values(), key=lambda x: (-x["p"], -x["line"]))[:5]
 
 
+def add_prices(sure, found):
+    prices = {(c[2], c[3], c[4], c[5]): c[7] for c in found if c[7]}
+    for x in sure:
+        if x["scope"] == "t":
+            x["odds"] = prices.get((x["type"], x["period"], x["line"], x["side"]))
+
+
+def build_combos(db, now):
+    """По една комбинация от 2 и от 3 селекции на ден, всяка от различен мач."""
+    stamp = now.strftime("%Y-%m-%dT%H:%M")
+    days = {}
+    for mid, h in db.get("history", {}).items():
+        best = [x for x in h.get("sure", []) if x["odds"]]
+        if best:
+            days.setdefault(h["time"][:10], []).append((h["time"][:16], mid, h, max(best, key=lambda x: x["p"])))
+    combos = db.setdefault("combos", {})
+    for day, legs in days.items():
+        if any(k.startswith(day) and c["start"] <= stamp for k, c in combos.items()):
+            continue  # денят вече е започнал: комбинациите не се променят
+        legs = sorted((l for l in legs if l[0] > stamp), key=lambda l: -l[3]["p"])
+        for size in (2, 3):
+            if len(legs) >= size:
+                use = legs[:size]
+                combos[f"{day}-{size}"] = {"start": min(l[0] for l in use), "legs": [
+                    dict(l[3], mid=l[1], match=f"{l[2]['h']} – {l[2]['a']}") for l in use]}
+
+
+def combo_cards(db):
+    cards, won, done, units = "", 0, 0, 0
+    for key, c in sorted(db.get("combos", {}).items(), reverse=True):
+        rows, results, odds = "", [], 1
+        for x in c["legs"]:
+            stats = db["matches"].get(x["mid"], {}).get("s")
+            r = verdict(x, stats) if stats else ""
+            results.append(r)
+            odds *= x["odds"]
+            rows += (f"<tr><td>{ {'w': '✅', 'l': '❌'}.get(r, '⏳')} {html.escape(x['match'])}<br><small>{x['label']}</small></td>"
+                     f"<td>{x['odds']}</td></tr>")
+        state = "❌" if "l" in results else "✅" if all(r == "w" for r in results) else "⏳"
+        if state != "⏳":
+            done, won = done + 1, won + (state == "✅")
+            units += odds - 1 if state == "✅" else -1
+        cards += (f"<article><b>{state} {key[8:10]}.{key[5:7]}, {len(c['legs'])} селекции, коеф. {odds:.2f}</b>"
+                  f"<table>{rows}</table></article>")
+    total = f"Комбинации: познати {won} от {done}, при 1 € на залог {units:+.2f} €."
+    return total, f"<h2>Комбинации по статистика</h2>{cards or '<p>Още няма.</p>'}"
+
+
 def verdict(pick, stats):
     value = stats.get(pick["period"], {}).get("g" if pick["type"] in ("res", "btts") else pick["type"])
     if not value or None in value:
@@ -601,7 +651,8 @@ def verdict(pick, stats):
 
 def pick_row(x, mark=""):
     if "count" in x:
-        return f"<tr><td>{mark} {x['label']}</td><td>{x['count']}</td></tr>"
+        price = f" <small>коеф. {x['odds']}</small>" if x.get("odds") else ""
+        return f"<tr><td>{mark} {x['label']}</td><td>{x['count']}{price}</td></tr>"
     price = f"коеф. {x['odds']}" if x["odds"] else "без коеф."
     return f"<tr><td>{mark} {x['label']}</td><td>{round(100 * x['p'])}% <small>{price}</small></td></tr>"
 
@@ -609,7 +660,7 @@ def pick_row(x, mark=""):
 def history_page(db):
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M")
     past, future, tally = "", "", {"picks": [0, 0], "sure": [0, 0]}
-    units = 0
+    units = {"picks": 0, "sure": 0}
     entries = db.get("history", {}).items()
     ahead = sorted((e for e in entries if e[1]["time"][:16] > now), key=lambda e: e[1]["time"])
     behind = sorted((e for e in entries if e[1]["time"][:16] <= now), key=lambda e: e[1]["time"], reverse=True)
@@ -625,7 +676,7 @@ def history_page(db):
                     tally[kind][0] += r == "w"
                     tally[kind][1] += 1
                     if x["odds"]:
-                        units += x["odds"] - 1 if r == "w" else -1
+                        units[kind] += x["odds"] - 1 if r == "w" else -1
                 rows += pick_row(x, {"w": "✅", "l": "❌"}.get(r, "⏳"))
             if rows:
                 tables += f"<p><b>{title}</b></p><table>{rows}</table>"
@@ -635,10 +686,12 @@ def history_page(db):
             future += card
         else:
             past += card
-    total = (f"По коефициент: познати {tally['picks'][0]} от {tally['picks'][1]}, при 1 € на залог {units:+.2f} €.<br>"
-             f"По статистика: познати {tally['sure'][0]} от {tally['sure'][1]}.")
+    total = (f"По коефициент: познати {tally['picks'][0]} от {tally['picks'][1]}, при 1 € на залог {units['picks']:+.2f} €.<br>"
+             f"По статистика: познати {tally['sure'][0]} от {tally['sure'][1]}, при 1 € на залог с коефициент {units['sure']:+.2f} €.<br>")
+    combo_total, combo_html = combo_cards(db)
+    total += combo_total
     rows = (f"<details><summary>Предстоящи ({len(ahead)}), най-близките са първи</summary>{future}</details>"
-            f"<h2>Изиграни</h2>{past or '<p>Още няма.</p>'}")
+            f"{combo_html}<h2>Изиграни</h2>{past or '<p>Още няма.</p>'}")
     return ("<!doctype html><html lang=bg><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>История</title><style>{STYLE}</style><main><p><a href='./' style='color:var(--h)'>← Прогнози</a></p>"
             f"<h1>История на препоръките</h1><p>{total}</p>{rows}</main></html>")
@@ -731,6 +784,7 @@ def main():
         odds = db["odds"].get(m["id"], {}).get("odds", {})
         picks = choose(candidates(odds, p, home_avg * ah * da * fh, away_avg * aa * dh * fa, gh, ga))
         sure = sure_picks(f, gh, ga, hn, an)
+        add_prices(sure, candidates(odds, p, home_avg * ah * da * fh, away_avg * aa * dh * fa, gh, ga))
         if gh and ga and (picks or sure):
             db.setdefault("history", {})[m["id"]] = {"l": f["league"], "h": hn, "a": an, "time": f["time"], "picks": picks, "sure": sure}
         if odds:
@@ -774,6 +828,7 @@ def main():
     with open("site/bets.html", "w", encoding="utf-8") as out:
         out.write(BETS.replace("__STYLE__", STYLE).replace("__LEAGUES__", json.dumps(order + ["Друга"], ensure_ascii=False))
                   .replace("__MATCHES__", json.dumps(games, ensure_ascii=False).replace("<", "\\u003c")))
+    build_combos(db, now)
     done = hit = 0
     for f in finished:
         p = db["log"].get(f["raw"]["id"])
