@@ -376,7 +376,8 @@ button{background:var(--h);color:var(--bg);font-weight:700}.mini{width:auto;padd
 <select id=scope><option value=t>Общо в мача</option><option value=h>Само домакинът</option><option value=a>Само гостът</option></select>
 <select id=dir><option value=o>Над</option><option value=u>Под</option></select><input id=line inputmode=decimal placeholder="Граница, напр. 1,5">
 <select id=yes><option value=y>Да</option><option value=n>Не</option></select>
-<input id=market placeholder="Опиши залога"><input id=stake inputmode=decimal placeholder="Сума €" required>
+<input id=market placeholder="Опиши залога">
+<button id=add type=button style="background:var(--card);color:var(--h)">+ Добави селекция (комбиниран залог)</button><div id=legs></div><input id=stake inputmode=decimal placeholder="Сума €" required>
 <input id=odds inputmode=decimal placeholder="Коефициент" required><button>Запиши залога</button></form>
 <div id=out></div>
 <h2>Резервно копие</h2><p><small>Залозите се пазят само на този телефон.</small></p>
@@ -395,18 +396,28 @@ const show=()=>{const t=$("type").value,tot=!["res","btts","other"].includes(t);
  [["period",t!="other"],["pickres",t=="res"],["scope",tot],["dir",tot],["line",tot],["yes",t=="btts"],["market",t=="other"]].forEach(([i,on])=>$(i).hidden=!on)};
 $("type").onchange=show;show();
 let R={};
-function settle(b){const d=(R[b.mid]||{})[b.period];if(!d||b.type=="other")return "";
+function settle(b){if(b.type!="combo")return one(b.mid,b,false);
+ const r=b.legs.map(l=>one(b.mid,l,true));
+ return r.includes("l")?"l":r.every(x=>x=="w")?"w":""}
+function one(mid,b,inCombo){if(inCombo&&(b.type=="yellow"||b.type=="red"))return "";
+ const d=(R[mid]||{})[b.period];if(!d||b.type=="other")return "";
  const v=d[b.type=="res"||b.type=="btts"?"g":b.type];if(!v||v.includes(null))return "";
  if(b.type=="res")return (v[0]>v[1]?"1":v[0]<v[1]?"2":"X")==b.pickres?"w":"l";
  if(b.type=="btts")return (v[0]>0&&v[1]>0)==(b.yes=="y")?"w":"l";
  const n=b.scope=="h"?v[0]:b.scope=="a"?v[1]:v[0]+v[1];
- return n==b.line?"v":(n>b.line)==(b.dir=="o")?"w":"l"}
+ return n==b.line&&!inCombo?"v":(n>b.line)==(b.dir=="o")?"w":"l"}
 function auto(){let changed=false;bets.forEach(b=>{if(!b.res&&!b.manual){const r=settle(b);if(r){b.res=r;changed=true}}});if(changed)save()}
 if(typeof fetch=="function")fetch("results.json",{cache:"no-store"}).then(r=>r.json()).then(d=>{R=d;auto()}).catch(()=>{});
 $("pick").onchange=e=>{const m=M[e.target.value];if(m){$("league").value=m.l;$("home").value=m.h;$("away").value=m.a}};
 $("f").onsubmit=e=>{e.preventDefault();const stake=num($("stake").value),odds=num($("odds").value);
  if(!(stake>0&&odds>1))return alert("Сумата трябва да е над 0, а коефициентът над 1.");
- const v=i=>$(i).value,type=v("type"),line=num(v("line")),m=M[v("pick")],h=v("home").trim(),a=v("away").trim();
+ const b={id:Date.now(),league:$("league").value,h:$("home").value.trim(),a:$("away").value.trim(),stake,odds,res:""};
+ const m=M[$("pick").value];b.mid=m&&m.h==b.h&&m.a==b.a?m.id:"";
+ if(legs.length)Object.assign(b,{type:"combo",team:"",legs,market:`Комбиниран (${legs.length} селекции)`});
+ else{const one=leg();if(!one)return;Object.assign(b,one)}
+ bets.push(b);legs=[];drawLegs();e.target.reset();show();save();auto()};
+let legs=[];
+function leg(){const v=i=>$(i).value,type=v("type"),line=num(v("line")),h=v("home").trim()||"Домакин",a=v("away").trim()||"Гост";
  const tot=!["res","btts","other"].includes(type);
  if(tot&&!(line>=0))return alert("Попълни границата, напр. 1,5.");
  if(type=="other"&&!v("market").trim())return alert("Опиши залога.");
@@ -414,9 +425,10 @@ $("f").onsubmit=e=>{e.preventDefault();const stake=num($("stake").value),odds=nu
  const what={g:"голове",corners:"корнери",sot:"точни удари",yellow:"жълти картони",red:"червени картони",shots:"удари",fouls:"фалове",offsides:"засади",saves:"спасявания"}[type];
  const market=type=="other"?v("market").trim():type=="res"?`Изход ${v("pickres")}, ${per}`:type=="btts"?`Гол/гол ${v("yes")=="y"?"да":"не"}, ${per}`:`${{t:"Общо",h,a}[v("scope")]}: ${v("dir")=="o"?"над":"под"} ${line} ${what}, ${per}`;
  const team=type=="res"?{1:"h",2:"a"}[v("pickres")]||"":tot&&v("scope")!="t"?v("scope"):"";
- const same=m&&m.h==h&&m.a==a;
- bets.push({id:Date.now(),mid:same?m.id:"",league:v("league"),h,a,team,market,type,line,period:v("period"),pickres:v("pickres"),scope:v("scope"),dir:v("dir"),yes:v("yes"),stake,odds,res:""});
- e.target.reset();show();save();auto()};
+ return {team,market,type,line,period:v("period"),pickres:v("pickres"),scope:v("scope"),dir:v("dir"),yes:v("yes")}}
+function drawLegs(){$("legs").innerHTML=legs.map((l,i)=>`<div>${i+1}. ${esc(l.market)} <button type=button class=mini data-i=${i}>Махни</button></div>`).join("")}
+$("add").onclick=()=>{const one=leg();if(one){legs.push(one);drawLegs();$("line").value="";$("market").value=""}};
+$("legs").onclick=e=>{const i=e.target.dataset.i;if(i!==undefined){legs.splice(+i,1);drawLegs()}};
 function group(title,keys){const g={};bets.filter(b=>b.res=="w"||b.res=="l").forEach(b=>keys(b).forEach(k=>{const x=g[k]=g[k]||{p:0,s:0,n:0,w:0};x.p+=profit(b);x.s+=b.stake;x.n++;x.w+=b.res=="w"}));
  const rows=Object.entries(g).sort((a,b)=>b[1].p-a[1].p),max=Math.max(1,...rows.map(r=>Math.abs(r[1].p/r[1].s*100)));
  return `<h2>${title}</h2><article>${rows.map(([k,x])=>{const roi=x.p/x.s*100;return `<div>${esc(k)}: ${money(x.p)} <small>${roi.toFixed(0)}% доходност, познати ${x.w}/${x.n}</small></div><div class="track ${roi<0?"r":"g"}"><i style="width:${Math.abs(roi)/max*100}%"></i></div>`}).join("")||"Още няма приключени залози."}</article>`}
@@ -426,7 +438,7 @@ function chart(){let t=0;const v=[0,...bets.filter(b=>b.res=="w"||b.res=="l").ma
 function draw(){const done=bets.filter(b=>b.res=="w"||b.res=="l"),st=done.reduce((a,b)=>a+b.stake,0),pr=done.reduce((a,b)=>a+profit(b),0),w=done.filter(b=>b.res=="w").length;
  $("out").innerHTML=`<h2>Общо</h2><article>Баланс: ${money(pr)}<br>Заложени: ${st.toFixed(2)} €<br>Доходност: ${st?(pr/st*100).toFixed(1):0}%<br>Познати: ${done.length?Math.round(w/done.length*100):0}% (${w}/${done.length})</article>`
  +chart()+group("По лиги",b=>[b.league])+group("По отбори",b=>b.team?[b[b.team]]:[b.h,b.a])
- +"<h2>Залози</h2>"+[...bets].reverse().map(b=>`<article><b>${esc(b.h)} – ${esc(b.a)}</b><br>${esc(b.market)}<br><small>${b.stake} € при ${b.odds}</small> ${{w:"Печеливш "+money(profit(b)),l:"Губещ "+money(profit(b)),v:"Върнат"}[b.res]||"Чака"}<br>${[["w","Печеливш"],["l","Губещ"],["v","Върнат"],["x","Изтрий"]].map(([k,n])=>`<button class=mini data-id=${b.id} data-k=${k}>${n}</button>`).join("")}</article>`).join("")}
+ +"<h2>Залози</h2>"+[...bets].reverse().map(b=>`<article><b>${esc(b.h)} – ${esc(b.a)}</b><br>${esc(b.market)}<br>${(b.legs||[]).map(l=>`<small>${{w:"✅",l:"❌"}[one(b.mid,l,true)]||"▫️"} ${esc(l.market)}</small><br>`).join("")}<small>${b.stake} € при ${b.odds}</small> ${{w:"Печеливш "+money(profit(b)),l:"Губещ "+money(profit(b)),v:"Върнат"}[b.res]||"Чака"}<br>${[["w","Печеливш"],["l","Губещ"],["v","Върнат"],["x","Изтрий"]].map(([k,n])=>`<button class=mini data-id=${b.id} data-k=${k}>${n}</button>`).join("")}</article>`).join("")}
 $("out").onclick=e=>{const {id,k}=e.target.dataset;if(!k)return;if(k=="x"){if(!confirm("Да изтрия ли залога?"))return;bets=bets.filter(b=>b.id!=id)}else{const b=bets.find(b=>b.id==id);b.res=k;b.manual=true}save()};
 $("exp").onclick=()=>navigator.clipboard.writeText(JSON.stringify(bets)).then(()=>alert("Копирано. Постави го в Notes."));
 $("imp").onclick=()=>{const t=prompt("Постави копието тук (замества сегашните залози):");if(!t)return;try{const d=JSON.parse(t);if(!Array.isArray(d))throw 0;bets=d.map(b=>({...b,id:+b.id,stake:+b.stake,odds:+b.odds}));save()}catch(e){alert("Копието е невалидно.")}};
