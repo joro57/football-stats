@@ -7,6 +7,7 @@ LEAGUES = [("Висша лига", ["premierleague"], ("EN", "GB")),
            ("Серия А", ["seriea"], ("IT",)),
            ("Бундеслига", ["bundesliga"], ("GE", "DE")),
            ("Лига 1", ["ligue1"], ("FR",)),
+           ("Португалска лига", ["ligaportugal", "primeiraliga", "ligaportugalbetclic", "ligaportugal1"], ("PO", "PT", "PR")),
            ("Шампионска лига", ["championsleague", "uefachampionsleague"], ()),
            ("Лига Европа", ["europaleague", "uefaeuropaleague"], ()),
            ("Лига на конференциите", ["conferenceleague", "europaconferenceleague", "uefaconferenceleague",
@@ -350,7 +351,7 @@ nav i{flex:none;width:40px;height:32px;border-radius:7px;font-style:normal;font-
 .en{background:linear-gradient(#ce1124,#ce1124) center/100% 7px no-repeat,linear-gradient(#ce1124,#ce1124) center/7px 100% no-repeat #fff}
 .es{background:linear-gradient(#c60b1e 25%,#ffc400 25% 75%,#c60b1e 75%)}.it{background:linear-gradient(90deg,#009246 33%,#fff 33% 66%,#ce2b37 66%)}
 .de{background:linear-gradient(#000 33%,#d00 33% 66%,#ffce00 66%)}.fr{background:linear-gradient(90deg,#0055a4 33%,#fff 33% 66%,#ef4135 66%)}
-.cl{color:#fff}.el{color:#ff9d2e}.ecl{color:#19d47e}
+.pt{background:linear-gradient(90deg,#046a38 40%,#da291c 40%)}.cl{color:#fff}.el{color:#ff9d2e}.ecl{color:#19d47e}
 .p{border:1px solid var(--d);border-radius:10px;padding:0 10px;margin-top:8px}.p>summary{font-weight:700}.m{border-top:1px solid var(--d)}
 .form{display:flex;justify-content:space-between;gap:8px;margin-top:8px;font-size:14px}u{display:inline-block;width:20px;text-align:center;border-radius:4px;margin-left:3px;text-decoration:none;color:#07170f;font-weight:700}
 nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}nav a{min-width:0;gap:6px;padding:10px 6px;box-sizing:border-box}
@@ -810,7 +811,7 @@ def main():
                  + panel(m["id"], "👥 Играчи", squad(f, hn, an, gh, ga, names))
                  + panel(m["id"], "ℹ️ Съдия и двубои", extras(f, gh, ga, finished, db)) + "</article>")
 
-    lands = [("en", "Англия"), ("en", "Англия, 2-ра дивизия"), ("es", "Испания"), ("it", "Италия"), ("de", "Германия"), ("fr", "Франция"), ("cl", "UEFA"), ("cl el", "UEFA"), ("cl ecl", "UEFA")]
+    lands = [("en", "Англия"), ("en", "Англия, 2-ра дивизия"), ("es", "Испания"), ("it", "Италия"), ("de", "Германия"), ("fr", "Франция"), ("pt", "Португалия"), ("cl", "UEFA"), ("cl el", "UEFA"), ("cl ecl", "UEFA")]
     card = lambda href, icon, title, under: f"<a href='{href}'>{icon}<span><b>{title}</b><small>{under}</small></span><em>›</em></a>"
     menu = "".join(card(f"#l{i}", f"<i class='flag {lands[i][0]}'>{'★' if lands[i][0].startswith('cl') else ''}</i>", name, lands[i][1])
                    for i, name in enumerate(order))
